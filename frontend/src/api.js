@@ -2,7 +2,12 @@
 // Every other component calls getSummary() or askQuestion() and never deals with URLs or HTTP.
 
 // Address of the FastAPI server (see backend/main.py).
-const API_URL = "http://localhost:8000";
+//const API_URL = "http://localhost:8000";
+
+// Empty = "the same address this page came from". 
+// In the cloud, FastAPI serves both the page and the API at one address. 
+// During development, Vite forwards the calls to port 8000 (see vite.config.js).
+const API_URL = "";
 
 // Send one request and return the JSON body.
 // If anything goes wrong, throw an Error with a message a person can read; the components
@@ -13,7 +18,8 @@ async function request(path, options) {
     res = await fetch(API_URL + path, options);   // await = wait for the reply without freezing the page
   } catch {
     // fetch itself fails only when the server can't be reached at all
-    throw new Error("Cannot reach the backend. Is it running on port 8000?");
+    //throw new Error("Cannot reach the backend. Is it running on port 8000?");
+    throw new Error("Cannot reach the server. Please check your connection and try again.");
   }
 
   // Read the reply as JSON. If it isn't valid JSON, use null instead of crashing.

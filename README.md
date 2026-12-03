@@ -1,172 +1,250 @@
 # Finance Spend Assistant
 
-A small web app where a finance analyst can ask questions about the 2025 invoices,
-the vendor master and the procurement policy. Every answer shows what it is based on:
-the policy sections it relies on and the exact SQL queries and rows behind every number.
+A web app where finance analysts ask questions in plain English about vendor invoices,
+the vendor master and the procurement policy. An AI agent answers by running SQL on the data
+and reading the policy, and every answer shows what it is based on: the policy sections it
+cites and the exact SQL queries and rows behind every number.
 
-## Architecture
+## Features
 
-- **Frontend:** React (built and served with Vite)
-- **Backend:** FastAPI
-- **Database:** DuckDB, in memory, loaded from the two CSV files at startup
-- **AI:** LangChain agent with OpenAI `gpt-5` (`reasoning_effort="low"`)
+- **Questions in plain English**, for example *"Which EUR invoices of 1,000 or more have no
+  purchase order?"* or *"Who needs to approve an invoice of EUR 60,000?"*
+- **Traceable answers:** the cited policy sections (quoted from the document) and every SQL
+  query with its result table.
+- **Answer checks:** a warning appears if the answer contains a number that no query returned,
+  or cites a policy section that doesn't exist.
+- **Read-only data access:** the agent can only run single `SELECT` queries on the two tables.
+- **Summary panel** with spend totals, computed with plain SQL (no AI).
+- **Built for many users:** an AI waiting line, per-user limits, retries and clear error messages.
 
-## Setup
+## Tech stack
 
-**Requirements:** Python 3.12, Node.js, and an OpenAI API key.
-
-1. **Create and activate a virtual environment** (in the project root):
-   ```bash
-   uv venv .venv --python 3.12
-   source .venv/bin/activate
-   ```
-
-2. **Install the Python packages:**
-   ```bash
-   uv pip install -r requirements.txt
-   ```
-
-3. **Add your OpenAI API key.** Create a file `backend/.env` containing:
-   ```
-   OPENAI_API_KEY=your-key-here
-   ```
-   This file is in `.gitignore` and is never committed.
-
-4. **Start the backend** (in a terminal with the virtual environment active):
-   ```bash
-   cd backend
-   python -m uvicorn main:app --reload --port 8000
-   ```
-   Open http://localhost:8000/docs to try the endpoints in the browser.
-
-5. **Start the frontend** (in a second terminal):
-   ```bash
-   cd frontend
-   npm install
-   npm run dev
-   ```
-   Open http://localhost:5173.
-
-### Tests (optional)
-
-Run these from `backend/` with the virtual environment active:
-
-| Command | What it checks |
+| Part | Technology |
 |---|---|
-| `python database.py` | **Security:** invalid queries, multiple queries and attack queries (DELETE, DROP, reading other files...) are all blocked. |
-| `python agent.py` | **Answer check:** fabricated numbers are detected; policy citations are validated against actual sections; the full agent pipeline is tested. |
-| `python eval.py` | **Answer quality:** 8 questions with known correct answers (5 numbers computed with our own SQL, 3 policy sections) are compared with the agent's answers. |
+| Frontend | React, built with Vite |
+| Backend | FastAPI (Python 3.12), served by Uvicorn |
+| Database | DuckDB, in memory, loaded from CSV files at startup |
+| AI | LangChain agent with OpenAI `gpt-5` |
+| Packaging | Docker (one image with the backend and the built frontend) |
+
+## Project structure
+
+```
+.
+├── backend/
+│   ├── main.py            # Web API: /ask, /summary, /health; serves the built React page
+│   ├── agent.py           # AI agent: prompt, SQL tool, answer checks
+│   ├── database.py        # Loads the CSVs into DuckDB, locks it, runs guarded SELECT queries
+│   ├── eval.py            # Answer-quality test with known correct answers (calls OpenAI)
+│   ├── load_test.py       # Simulates many users at once (use with FAKE_AI=1)
+│   └── .env.example       # Template for backend/.env (settings and API key)
+├── frontend/
+│   ├── src/
+│   │   ├── api.js         # The only file that calls the backend
+│   │   ├── App.jsx        # The page: questions, answers, loading and errors
+│   │   ├── SummaryPanel.jsx
+│   │   ├── AnswerCard.jsx # One answer with its evidence
+│   │   └── DataTable.jsx  # Draws a query result as a table
+│   └── vite.config.js     # Dev server; forwards /ask and /summary to the backend
+├── data/
+│   ├── invoices_2025_clean.csv
+│   ├── vendor_master.csv
+│   └── procurement_policy.md
+├── notebooks/
+│   └── finance_agent.ipynb  # Prototype where the pipeline was built step by step
+├── Dockerfile
+├── requirements.txt         # Python packages for the app
+└── requirements-dev.txt     # Same, plus notebook support
+```
+
+## Getting started
+
+### Prerequisites
+
+- An **OpenAI API key** with access to `gpt-5`
+- **Either** [Docker](https://docs.docker.com/get-docker/) (simplest)
+- **Or**, to run without Docker: Python 3.12, [uv](https://docs.astral.sh/uv/) (or pip) and Node.js 20.19 or later
+
+### 1. Clone and configure
+
+```bash
+git clone https://github.com/MaryamTavakoli/Finance-Spend-Assistant.git
+cd Finance-Spend-Assistant
+cp backend/.env.example backend/.env
+```
+
+Open `backend/.env` and replace `your-key-here` with your OpenAI API key.
+This file is listed in `.gitignore` and `.dockerignore`, so it is never committed or copied into the image.
+
+### 2a. Run with Docker
+
+```bash
+docker build -t finance-assistant .
+docker run --rm -p 8000:8000 --env-file backend/.env finance-assistant
+```
+
+Open http://localhost:8000. Stop the app with `Ctrl+C`.
+
+### 2b. Run without Docker (development)
+
+Backend, in one terminal:
+
+```bash
+uv venv .venv --python 3.12
+source .venv/bin/activate            # Windows: .venv\Scripts\activate
+uv pip install -r requirements-dev.txt
+cd backend
+python -m uvicorn main:app --reload --port 8000
+```
+
+Frontend, in a second terminal:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open http://localhost:5173. The Vite dev server forwards `/ask` and `/summary` to the backend
+on port 8000, and both servers reload automatically when you change the code.
+
+To serve the built page from FastAPI instead (as in Docker), run `npm run build` in `frontend/`,
+then open http://localhost:8000.
+
+## Configuration
+
+All settings are environment variables. Locally they are read from `backend/.env`; in Docker
+they are passed with `--env-file`; on a cloud platform they are set in its settings (put the API
+key in the platform's secret store).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENAI_API_KEY` | (required) | Your OpenAI API key |
+| `MAX_AI_AT_ONCE` | `15` | Questions that may use the AI at the same time. The rest wait in line |
+| `MAX_WAIT_SECONDS` | `120` | How long a question may wait in line before the user gets a "busy" message |
+| `LLM_MAX_RETRIES` | `4` | Retries when OpenAI is busy or fails, with increasing pauses |
+| `LLM_TIMEOUT_SECONDS` | `60` | Time limit for a single AI call |
+| `MAX_RUNNING_PER_USER` | `2` | Questions one user may have running or waiting at once |
+| `MAX_QUESTIONS_PER_MINUTE_PER_USER` | `5` | Questions one user may ask per minute |
+| `FAKE_AI` | `0` | `1` replaces the AI with a 20-second fake answer, for load testing only |
+
+**Choosing `MAX_AI_AT_ONCE`:** one question uses roughly 5,000–10,000 tokens. Compare
+`MAX_AI_AT_ONCE × 3 questions per minute × tokens per question` with your OpenAI
+tokens-per-minute limit (on the OpenAI platform under Settings → Limits), and keep a safety margin.
+
+Users are identified by IP address. The waiting line and per-user counts are kept in memory,
+so run **one** server process (in the cloud: one replica).
+
+## API
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/ask` | Body `{"question": "..."}` (1–1000 characters). Returns the answer and its evidence |
+| `GET` | `/summary` | Spend totals with the SQL used to compute them |
+| `GET` | `/health` | Returns `{"status": "ok"}` |
+| `GET` | `/docs` | Interactive API documentation |
+
+Example:
+
+```bash
+curl -X POST http://localhost:8000/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "What are the top 5 vendors by spend?"}'
+```
+
+Response fields: `answer` (Markdown), `assumptions`, `policy_evidence` (cited sections quoted
+from the policy), `data_evidence` (every SQL query with its columns and rows) and `warnings`.
+
+| Status | Meaning |
+|---|---|
+| `400` | Not a real question (fewer than 3 letters or digits) |
+| `422` | Missing, empty or too long question |
+| `429` | The user is over a per-user limit |
+| `503` | The app or OpenAI is too busy, or the OpenAI budget is used up |
+| `502` / `504` | OpenAI could not be reached, or responded too slowly |
 
 ## How it works
 
-### Project map
-
-| File | Role |
-|---|---|
-| `backend/database.py` | Loads the CSVs into DuckDB, locks it, and runs only single read-only SELECT queries |
-| `backend/agent.py` | The AI pipeline: prompt, agent, `execute_sql_query` tool, and the answer checks |
-| `backend/main.py` | The API: `GET /summary` (fixed SQL, no AI) and `POST /ask` (the agent) |
-| `backend/eval.py` | The eval set and scoring script |
-| `frontend/src/api.js` | The only file that calls the backend |
-| `frontend/src/App.jsx` | The page: chat state, loading and error handling |
-| `frontend/src/SummaryPanel.jsx` | Summary panel, loaded on startup from `GET /summary` |
-| `frontend/src/AnswerCard.jsx` | One answer with its evidence |
-| `frontend/src/DataTable.jsx` | Draws any query result as a table |
-| `notebooks/finance_agent.ipynb` | The prototype where the pipeline was built and tested step by step |
-
-### AI pipeline
+### The agent
 
 One LangChain agent (`create_agent`) with:
-- **LLM:** OpenAI `gpt-5`, `reasoning_effort="low"`.
-- **System prompt:** the rules, a description of the tables built from the real data
-  (columns, types, NULL counts and the actual values of short lists such as vendor status),
-  and the **full policy**. The policy is only about 50 lines, so no vector database is needed.
-- **One tool, `execute_sql_query`:** runs one SQL query. The agent decides whether it needs it:
-  a policy-only question is answered from the system prompt with no queries, and a data
-  question gets one or more queries. If a query fails, the error is returned to the agent
-  so it can fix the query and retry.
-- **Structured response:** answer (markdown), cited policy sections, assumptions.
 
-### Safety: the agent can only read the two tables
+- **Model:** OpenAI `gpt-5` with `reasoning_effort="low"`.
+- **System prompt:** the rules, a description of both tables generated from the data
+  (columns, types, NULL counts and the allowed values of short lists such as vendor status),
+  and the full procurement policy, which is short enough to include completely.
+- **One tool, `execute_sql_query`:** runs one SQL query and returns up to 50 rows to the model.
+  If a query fails, the error goes back to the model so it can fix the query and retry.
+- **Structured output:** answer text, cited policy sections and assumptions.
 
-- `run_query` accepts exactly **one `SELECT` statement**. DELETE, UPDATE, DROP, multiple
-  statements and so on are rejected before they run.
-- After loading the CSVs, DuckDB is **locked**: no access to files or the internet, and
-  no query can change that setting back.
-- Results are capped at 200 rows. The agent is limited to about 9 tool calls per question.
+A policy-only question usually needs one AI call; a data question needs two or more
+(write SQL, then answer). Each question is answered independently, without memory of
+earlier questions.
 
-### Reliability: checks on every answer
+### Data safety
 
-- All arithmetic is done in SQL, not by the LLM. Currencies are never added together,
-  because there are no exchange rates in the data.
-- **Number check:** every number in the answer must appear in a query result, the policy
-  or the question. Otherwise the answer shows a warning.
+- `run_query` accepts exactly **one `SELECT` statement**. `DELETE`, `UPDATE`, `DROP`,
+  multiple statements and so on are rejected before they run.
+- After loading the CSVs, DuckDB is **locked**: no access to files or the internet, and no
+  query can change that setting back.
+- Every query has a **10-second time limit**, a 500 MB memory limit and 2 threads.
+  Results are capped at 200 rows.
+- The agent is limited to about 9 tool calls per question.
+
+### Answer checks
+
+- All arithmetic is done in SQL, not by the model. Amounts in different currencies are never
+  added together, because the data has no exchange rates.
+- **Number check:** every number in the answer must appear in a query result, the policy or
+  the question. Otherwise the answer shows a warning.
 - **Citation check:** cited sections must exist in the policy. The policy text shown to the
-  analyst is quoted from the document by the server, not written by the LLM.
-- Every question is written to an audit log line (question, SQL, sections, warnings),
-  following policy §8.2.
+  user is quoted from the document by the server, not written by the model.
+- Every question is written to the server log (who asked, the question, the SQL, the cited
+  sections and any warnings).
 
-### What the UI shows for each answer
+## Testing
 
-- A "Based on" line: the policy sections and the number of queries.
-- Any warnings.
-- The answer, then the assumptions.
-- The quoted policy sections.
-- Every SQL query with its result table.
+Run these from `backend/` with the virtual environment active.
 
-## Write-up
+| Command | What it checks | Calls OpenAI |
+|---|---|---|
+| `python database.py` | Prints how invalid and malicious queries are blocked (DELETE, DROP, file access…) | No |
+| `python agent.py` | Number check and citation clean-up, then three full agent questions | Yes |
+| `python eval.py` | 8 questions with known correct answers (5 numbers, 3 policy sections) | Yes |
+| `python main.py` | Prints the summary and sends one question through `/ask` | Yes, unless `FAKE_AI=1` |
 
-### What I Built
+### Load test
 
-The AI system answers user questions by combining information from the provided Global Procurement & Spend Policy document with data retrieved from the CSV files through SQL queries.
+`load_test.py` sends many questions at the same moment and reports how many were answered,
+how many got a "busy" message and how long people waited. It uses the fake AI, so it costs nothing.
 
-My main priorities were safety, reliability, and transparency:
+1. In `backend/.env`, set `FAKE_AI=1`, `MAX_RUNNING_PER_USER=1000` and
+   `MAX_QUESTIONS_PER_MINUTE_PER_USER=1000`. All test requests come from one address, so the
+   per-user limits must be raised.
+2. Start the backend, then in a second terminal run `python load_test.py 200`.
+3. Restore the settings afterwards.
 
-- Safety: The system has read-only access to the data. It can execute only validated SELECT queries, preventing modifications to the database or access to unauthorized resources.
+## Deployment
 
-- Reliability: SQL queries are validated before execution, and numerical values in the final answers are checked against actual query results to reduce the risk of hallucinations.
+The Docker image contains the backend, the built frontend and the data, and listens on port 8000.
+To deploy it on a container platform:
 
-- Automated Evaluation (Optional Extra): I created a small evaluation set (backend/eval.py) with 8 questions and known correct answers: 5 numerical answers calculated using my own SQL queries, and 3 policy questions with their corresponding policy sections. A test passes only if the agent's answer includes the correct number (or cites the correct policy section) and contains no warnings. Result: 8/8 tests passed.
+- Build for the platform's processor type. Most cloud servers need
+  `docker build --platform linux/amd64 -t finance-assistant .` (required when building on an Apple-chip Mac).
+- Pass the settings from [Configuration](#configuration) as environment variables, with
+  `OPENAI_API_KEY` stored as a secret.
+- Run **one** replica (see Configuration).
+- Use `/health` as the health check path.
+- The image starts Uvicorn with `--forwarded-allow-ips "*"`, so the client IP is read from the
+  platform's proxy headers. Only expose the container through the platform's ingress.
 
-- Manual Evaluation: I manually tested 10 questions in a notebook (notebooks/finance_agent.ipynb), covering four categories: policy-only, data-only, policy-and-data, and out-of-scope questions. For each question, I reviewed the answer, assumptions, and supporting data evidence (SQL queries and their results). All answers were supported by the provided evidence, and the agent handled out-of-scope questions by acknowledging its limitations rather than guessing.
+## Data
 
-- Transparency: The system presents its assumptions, supporting evidence from the policy, and data evidence (executed SQL queries and their results), allowing users to understand how each answer was derived.
+| File | Contents |
+|---|---|
+| `data/invoices_2025_clean.csv` | 140 invoices from 2025: number, date, vendor, description, amount (negative = credit note), currency (EUR, GBP, USD), cost center, purchase order number, approver |
+| `data/vendor_master.csv` | 10 vendors: id, name, country, category, status (`ACTIVE`, `INACTIVE`, `ON_HOLD`) |
+| `data/procurement_policy.md` | Procurement policy: purchase orders, approval thresholds, vendor management, currency and payment terms, credit notes, segregation of duties, audit and records, exceptions |
 
-### What I Left Out
-
-- Short-term memory: Each question is processed independently, even within the same session. The system does not support follow-up questions that depend on previous interactions.
-
-- Long-term memory: The system does not retain information across sessions.
-
-- Caching: Caching could reduce repeated LLM calls, token usage, costs, and latency for similar questions. This would require a strategy for normalizing questions and identifying equivalent queries before processing or caching them.
-
-- Vector-based policy retrieval: Since the provided policy document is short, I included it directly in the system prompt. For larger policy documents, I would use embeddings and a vector database to retrieve relevant sections dynamically rather than passing the entire document to the LLM.
-
-- Guardrail: Some information, such as currency conversion rates to EUR (Policy §5.1), requester details (Policy §7), receipt dates (Policy §5.2), exception register entries (Policy §9.1), and due-diligence status (Policy §4.2), is not available in the data. Currently, the agent is instructed through the system prompt to acknowledge these limitations rather than make up answers. However, this is a prompt-level instruction, not an independently enforced guardrail. A dedicated guardrail could detect questions requiring unavailable data before executing SQL queries and return an appropriate response.
-
-### How I'd evaluate it
-
-- SQL guard effectiveness: Measure the rate of invalid SQL queries that bypass the guards by testing the guarded run_sql function directly, without involving the LLM.
-
-- Warning rate: Measure the percentage of responses with a non-empty warnings list, indicating invalid policy citations or unverified numbers.
-
-- Guardrail effectiveness (if implemented): Measure how often the guardrail fails to identify questions requiring unavailable data before SQL execution.
-
-- End-to-end answer accuracy: Evaluate the full pipeline against a test set of questions with known correct answers, measuring the success and failure rates. `eval.py` is a first version of this; I would grow it with the example questions from the brief, "can't answer" questions (e.g. requester, FX), and run each case several times to measure consistency, since LLM answers can vary between runs. This matters because the number check only proves that a number came from a query, not that it was the right query.
-
-- Real-user feedback: Collect feedback from analysts to evaluate answer usefulness, clarity, and overall system reliability.
-
-### What production would need
-
-- Production database: Replace CSV-based, in-memory DuckDB with a production database where appropriate, using read-only credentials, query timeouts, and connection pooling.
-- Authentication and authorization: Use SSO for user authentication and enforce database-, table-, or row-level permissions based on user roles.
-- Audit trail: Persist user questions, SQL queries, execution status, policy citations, and validation warnings in secure, durable logs, with retention aligned with company policy.
-- Cost management: Implement caching, per-user rate limits, appropriate model selection, and token/cost tracking.
-- Quality assurance: Run automated regression tests after changes to prompts, models, or code, including SQL safety, citation validation, numerical verification, and answer accuracy.
-- Scalability: Support concurrent requests through asynchronous API handling, multiple application workers, database connection management, and LLM concurrency limits.
-- Monitoring: Track response latency, errors, resource usage, LLM costs, and system reliability.
-- Data management: Keep financial data and policy documents up to date, with appropriate versioning and access controls.
-
-### What I'd do next
-
-I'd add guardrails, implement chat history to support follow-up questions, and expand the evaluation set to cover more scenarios and edge cases.
+The data is loaded when the server starts. After changing a file, restart the server
+(or rebuild the Docker image).

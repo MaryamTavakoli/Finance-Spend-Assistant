@@ -1,0 +1,13 @@
+# Secrets: the API key must NEVER be inside the box
+**/.env
+
+# Things the box builds or installs itself
+.venv
+**/node_modules
+**/__pycache__
+frontend/dist
+
+# Not needed to run the app
+notebooks
+.git
+.vscode

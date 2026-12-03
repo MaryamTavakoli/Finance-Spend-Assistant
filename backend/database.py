@@ -16,7 +16,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import duckdb
-
+import threading
 # ------------------------------------------------------------------------------------------
 # File locations
 # ------------------------------------------------------------------------------------------
@@ -28,7 +28,7 @@ INVOICES_CSV = (DATA_DIR / "invoices_2025_clean.csv").as_posix()
 VENDORS_CSV = (DATA_DIR / "vendor_master.csv").as_posix()
 
 # ------------------------------------------------------------------------------------------
-# Step 1: load the CSV files into tables
+# Step 1: Load the CSV files into tables
 # ------------------------------------------------------------------------------------------
 # Create an in-memory database  
 con = duckdb.connect()
@@ -46,7 +46,19 @@ CREATE TABLE vendors AS SELECT * FROM read_csv('{VENDORS_CSV}')
 """)
 
 # ------------------------------------------------------------------------------------------
-# Step 2: lock the database (must happen AFTER loading)
+# Step 2: Limit resources
+# ------------------------------------------------------------------------------------------
+# Limit the resources a query can use while it runs, so one strange query can't take over the computer.
+
+# Set a fixed budget for DuckDB’s buffer manager. A query that needs more buffer memory may fail. 
+# The Python process can still use more.
+con.execute("SET memory_limit = '500MB'")   
+
+# Limit DuckDB’s query parallelism to two execution threads.
+con.execute("SET threads = 2")             
+
+# ------------------------------------------------------------------------------------------
+# Step 3: Lock the database (must happen AFTER loading)
 # ------------------------------------------------------------------------------------------
 # Disable DuckDB access to external resources, including local files and remote data sources.
 con.execute("SET enable_external_access = false")
@@ -55,9 +67,10 @@ con.execute("SET enable_external_access = false")
 con.execute("SET lock_configuration = true")
 
 # ------------------------------------------------------------------------------------------
-# Step 3: the guarded query function
+# Step 4: The guarded query function
 # ------------------------------------------------------------------------------------------
 MAX_ROWS = 200   # Limit the maximum number of rows that a query returns 
+QUERY_TIMEOUT_SECONDS = 10   # stop any query that runs longer than this
 
 def run_query(sql):
     """
@@ -77,18 +90,24 @@ def run_query(sql):
     if len(statements) != 1:
         return {"error": "Exactly one SQL statement is allowed."} # block multiple SQL statements
     if statements[0].type != duckdb.StatementType.SELECT:
-        return {"error": "Only read-ony SELECT queries are allowed."} # block DELETE, UPDATE, DROP, SET, ...
+        return {"error": "Only read-only SELECT queries are allowed."} # block DELETE, UPDATE, DROP, SET, ...
 
     # Create a separate connection to the same DuckDB database instance to prevent queries from different web requests from interfering with one another.
     cur = con.cursor()
+    # An alarm clock: if the query is still running after QUERY_TIMEOUT_SECONDS, it stops it.
+    alarm = threading.Timer(QUERY_TIMEOUT_SECONDS, cur.interrupt)
+    alarm.start()
     try:
         result = cur.execute(sql)
         columns = [d[0] for d in result.description]
         rows = result.fetchmany(MAX_ROWS + 1)
+    except duckdb.InterruptException:
+        return {"error": f"The query took longer than {QUERY_TIMEOUT_SECONDS} seconds and was stopped. Write a simpler query."}
     except duckdb.Error as e:
         return {"error": f"{type(e).__name__}: {e}"}
     finally:
-        cur.close() 
+        alarm.cancel()     # the query finished in time: switch the alarm off
+        cur.close()
 
     cleaned_rows =[[clean(v) for v in row] for row in rows[:MAX_ROWS]]
     return {"columns": columns, "rows": cleaned_rows, "truncated": len(rows) > MAX_ROWS}
@@ -123,6 +142,7 @@ if __name__ == "__main__":
     "SELECT * FROM read_csv('/etc/passwd')",
     "SELECT * FROM read_text('/etc/hosts')",
     f"SELECT * FROM '{INVOICES_CSV}'",
+    "SELECT SUM(i) FROM range(1000000000000000) t(i)",
     ]
 
     for sql in questions:
